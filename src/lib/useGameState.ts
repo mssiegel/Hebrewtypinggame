@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { GAME_DURATION } from "./constants.ts";
 import { getGameKey } from "./keyboardLayout.ts";
+import { calculateCharacterWpm, smoothWpm, WPM_WARMUP_MS } from "./wpm.ts";
 import { makeGroups } from "./words.ts";
 import { type Phase, type FloatingChar, type Language } from "./types.ts";
 
@@ -9,7 +10,9 @@ export function useGameState(difficulty: string, language: Language) {
   const [countdown, setCountdown] = useState(3);
   const [timeLeft, setTimeLeft] = useState(GAME_DURATION);
 
-  const [wordGroups, setWordGroups] = useState<string[][]>(() => makeGroups(difficulty, language));
+  const [wordGroups, setWordGroups] = useState<string[][]>(() =>
+    makeGroups(difficulty, language),
+  );
   const [groupIdx, setGroupIdx] = useState(0);
   const [groupWordIdx, setGroupWordIdx] = useState(0);
 
@@ -17,19 +20,24 @@ export function useGameState(difficulty: string, language: Language) {
   const [wordsCompleted, setWordsCompleted] = useState(0);
   const [totalTyped, setTotalTyped] = useState(0);
   const [correctTyped, setCorrectTyped] = useState(0);
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const [wpm, setWpm] = useState(0);
+  const [wpmReady, setWpmReady] = useState(false);
   const [justSucceeded, setJustSucceeded] = useState(false);
   const [wrongChar, setWrongChar] = useState<string | null>(null);
   const [floatingChars, setFloatingChars] = useState<FloatingChar[]>([]);
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const firstCorrectTypedAtRef = useRef<number | null>(null);
+  const correctTypedRef = useRef(0);
+  const smoothedWpmRef = useRef(0);
 
   const currentGroup = wordGroups[groupIdx % wordGroups.length];
   const currentWord = currentGroup[groupWordIdx];
-  const wpm = elapsedSec > 0 ? Math.round((wordsCompleted / elapsedSec) * 60) : 0;
-  const accuracy = totalTyped > 0 ? Math.round((correctTyped / totalTyped) * 100) : 100;
+  const accuracy =
+    totalTyped > 0 ? Math.round((correctTyped / totalTyped) * 100) : 100;
   const timerPct = (timeLeft / GAME_DURATION) * 100;
-  const timerColor = timeLeft < 10 ? "#ef4444" : timeLeft < 30 ? "#f97316" : "#8b5cf6";
+  const timerColor =
+    timeLeft < 10 ? "#ef4444" : timeLeft < 30 ? "#f97316" : "#8b5cf6";
   const wrongKeyPressed = wrongChar !== null;
   const nextChar = currentWord[inputValue.length] ?? "";
 
@@ -48,6 +56,33 @@ export function useGameState(difficulty: string, language: Language) {
   useEffect(() => {
     if (phase === "playing") inputRef.current?.focus();
   }, [phase]);
+
+  const updateWpm = useCallback(
+    (nextCorrectTyped: number, now = performance.now()) => {
+      const firstCorrectTypedAt = firstCorrectTypedAtRef.current;
+
+      if (firstCorrectTypedAt === null) {
+        setWpm(0);
+        setWpmReady(false);
+        return;
+      }
+
+      const elapsedMs = now - firstCorrectTypedAt;
+
+      if (elapsedMs < WPM_WARMUP_MS) {
+        setWpmReady(false);
+        return;
+      }
+
+      const rawWpm = calculateCharacterWpm(nextCorrectTyped, elapsedMs);
+      const nextWpm = smoothWpm(smoothedWpmRef.current, rawWpm);
+
+      smoothedWpmRef.current = nextWpm;
+      setWpm(Math.round(nextWpm));
+      setWpmReady(true);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (phase !== "playing") return;
@@ -82,10 +117,10 @@ export function useGameState(difficulty: string, language: Language) {
         }
         return t - 1;
       });
-      setElapsedSec((s) => s + 1);
+      updateWpm(correctTypedRef.current);
     }, 1000);
     return () => clearInterval(iv);
-  }, [phase]);
+  }, [phase, updateWpm]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -100,7 +135,17 @@ export function useGameState(difficulty: string, language: Language) {
       setTotalTyped((t) => t + 1);
 
       if (typedKey === nextExpected) {
-        setCorrectTyped((c) => c + 1);
+        const now = performance.now();
+        const nextCorrectTyped = correctTypedRef.current + 1;
+
+        if (firstCorrectTypedAtRef.current === null) {
+          firstCorrectTypedAtRef.current = now;
+        }
+
+        correctTypedRef.current = nextCorrectTyped;
+        setCorrectTyped(nextCorrectTyped);
+        updateWpm(nextCorrectTyped, now);
+
         const newVal = inputValue + typedKey;
         setInputValue(newVal);
 
@@ -122,12 +167,23 @@ export function useGameState(difficulty: string, language: Language) {
         const id = Date.now() + Math.random();
         const x = Math.floor(Math.random() * 100 - 50);
         setFloatingChars((prev) => [...prev, { id, char: typedKey, x }]);
-        setTimeout(() => setFloatingChars((prev) => prev.filter((c) => c.id !== id)), 750);
+        setTimeout(
+          () => setFloatingChars((prev) => prev.filter((c) => c.id !== id)),
+          750,
+        );
         setWrongChar(typedKey);
         setTimeout(() => setWrongChar(null), 400);
       }
     },
-    [phase, currentWord, currentGroup, groupWordIdx, inputValue, language],
+    [
+      phase,
+      currentWord,
+      currentGroup,
+      groupWordIdx,
+      inputValue,
+      language,
+      updateWpm,
+    ],
   );
 
   const handleRestart = useCallback(() => {
@@ -141,10 +197,14 @@ export function useGameState(difficulty: string, language: Language) {
     setWordsCompleted(0);
     setTotalTyped(0);
     setCorrectTyped(0);
-    setElapsedSec(0);
+    setWpm(0);
+    setWpmReady(false);
     setJustSucceeded(false);
     setWrongChar(null);
     setFloatingChars([]);
+    firstCorrectTypedAtRef.current = null;
+    correctTypedRef.current = 0;
+    smoothedWpmRef.current = 0;
   }, [difficulty, language]);
 
   useEffect(() => {
@@ -165,6 +225,7 @@ export function useGameState(difficulty: string, language: Language) {
     currentGroup,
     currentWord,
     wpm,
+    wpmReady,
     accuracy,
     timerPct,
     timerColor,

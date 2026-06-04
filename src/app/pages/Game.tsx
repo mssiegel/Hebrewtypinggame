@@ -443,6 +443,7 @@ export default function Game() {
     floatingChars,
     currentGroup,
     wpm,
+    wpmReady,
     accuracy,
     timerPct,
     timerColor,
@@ -496,10 +497,15 @@ export default function Game() {
               <span className="text-xs">⏱</span>
               <span>{phase === "countdown" ? GAME_DURATION : timeLeft}</span>
             </div>
-            <div className="flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-100 px-3 py-1 text-sm font-bold text-indigo-700">
+            <div
+              className={`flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-100 px-3 py-1 text-sm font-bold text-indigo-700 transition-opacity duration-300 ${
+                phase === "playing" && !wpmReady ? "opacity-55" : ""
+              }`}
+            >
               <span className="text-xs">⌨</span>
               <span>
-                {wpm} {copy.game.stats.wpm}
+                {phase === "playing" && !wpmReady ? "…" : wpm}{" "}
+                {copy.game.stats.wpm}
               </span>
             </div>
             <div className="flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-100 px-3 py-1 text-sm font-bold text-emerald-700">
